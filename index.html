@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no">
+<title>Фонарик</title>
+<style>
+  html, body {
+    margin:0; padding:0; width:100%; height:100%;
+    overflow:hidden; background:#000;
+    font-family:'Courier New',monospace;
+    touch-action:none;
+    -webkit-user-select:none; user-select:none;
+    transition: background 0.15s;
+  }
+  body.lit { background:#000; } /* камера сама светит */
+
+  #screen {
+    position:fixed; top:0; left:0; width:100%; height:100%;
+    display:flex; flex-direction:column;
+    align-items:center; justify-content:center;
+    pointer-events:none;
+  }
+
+  #icon { font-size:90px; transition:all 0.2s; }
+  #label {
+    font-size:22px; margin-top:16px; letter-spacing:3px;
+    transition:color 0.2s;
+  }
+  #wsStatus {
+    position:fixed; bottom:20px; left:50%; transform:translateX(-50%);
+    font-size:12px; color:#444; text-align:center;
+  }
+  #log {
+    position:fixed; top:10px; left:10px; right:10px;
+    font-size:10px; color:#333;
+  }
+
+  /* Скрытое видео для управления фонариком */
+  video { position:absolute; width:1px; height:1px; opacity:0; }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+
+<div id="screen">
+  <div id="icon">🌑</div>
+  <div id="label" style="color:#333">ФОНАРИК ВЫКЛ</div>
+</div>
+
+<div id="wsStatus">⟳ Подключение...</div>
+<div id="log"></div>
+
+<script>
+// ═══════════════════════════
+//  ТО ЖЕ СЛОВО ЧТО В controller.html !
+const ROOM = 'flashroom_XK9Z';
+// ═══════════════════════════
+
+const video   = document.getElementById('video');
+const icon    = document.getElementById('icon');
+const label   = document.getElementById('label');
+const wsStatus= document.getElementById('wsStatus');
+const logEl   = document.getElementById('log');
+
+let torchOn = false;
+let torchTrack = null;
+let blinkInterval = null;
+
+function log(msg) {
+  logEl.textContent = msg;
+}
+
+// ─── Torch control ───────────────────────
+async function initTorch() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment' }
+    });
+    video.srcObject = stream;
+    torchTrack = stream.getVideoTracks()[0];
+    log('✅ Камера готова');
+  } catch(e) {
+    log('⚠️ Камера недоступна: ' + e.message);
+  }
+}
+
+async function setTorch(on) {
+  torchOn = on;
+
+  // Обновить UI
+  if (on) {
+    icon.textContent  = '💡';
+    label.textContent = 'ФОНАРИК ВКЛ';
+    label.style.color = '#ffcc00';
+    document.body.style.background = '#111';
+  } else {
+    icon.textContent  = '🌑';
+    label.textContent = 'ФОНАРИК ВЫКЛ';
+    label.style.color = '#333';
+    document.body.style.background = '#000';
+  }
+
+  // Реальный фонарик через torch constraint
+  if (torchTrack) {
+    try {
+      await torchTrack.applyConstraints({
+        advanced: [{ torch: on }]
+      });
+      log(`🔦 Torch: ${on ? 'ON' : 'OFF'}`);
+    } catch(e) {
+      log('⚠️ torch не поддерживается: ' + e.message);
+      // Если torch не работает — экран белый как фонарик
+      document.body.style.background = on ? '#ffffff' : '#000000';
+      icon.style.filter = on ? 'drop-shadow(0 0 30px yellow)' : 'none';
+    }
+  } else {
+    // Запасной вариант — белый экран
+    document.body.style.background = on ? '#ffffff' : '#000000';
+  }
+}
+
+async function startBlink() {
+  stopBlink();
+  let state = false;
+  blinkInterval = setInterval(async () => {
+    state = !state;
+    await setTorch(state);
+  }, 400);
+}
+
+function stopBlink() {
+  if (blinkInterval) { clearInterval(blinkInterval); blinkInterval = null; }
+}
+
+// ─── WebSocket ───────────────────────────
+let ws = null;
+
+function connectWS() {
+  wsStatus.textContent = '🔌 Подключение...';
+  wsStatus.style.color = '#ff0';
+
+  ws = new WebSocket(`wss://socketsbay.com/wss/v2/1/demo/`);
+
+  ws.onopen = () => {
+    wsStatus.textContent = `✅ Подключено | Комната: ${ROOM}`;
+    wsStatus.style.color = '#0f0';
+    ws.send(JSON.stringify({ room: ROOM, type: 'flashlight_hello' }));
+  };
+
+  ws.onmessage = (evt) => {
+    try {
+      const data = JSON.parse(evt.data);
+      // Принимаем только сообщения из нашей комнаты
+      if (data.room !== ROOM) return;
+      if (data.type !== 'flashlight') return;
+
+      log(`📥 Команда: ${data.cmd}`);
+
+      stopBlink();
+      if      (data.cmd === 'on')    setTorch(true);
+      else if (data.cmd === 'off')   setTorch(false);
+      else if (data.cmd === 'blink') startBlink();
+    } catch(e) {}
+  };
+
+  ws.onclose = () => {
+    wsStatus.textContent = '❌ Отключено — переподключение...';
+    wsStatus.style.color = '#f00';
+    setTimeout(connectWS, 3000);
+  };
+
+  ws.onerror = () => {
+    wsStatus.style.color = '#f80';
+  };
+}
+
+// ─── Кнопки на экране (на случай если WS не работает) ───
+document.addEventListener('touchstart', (e) => {
+  if (e.touches.length === 1) setTorch(!torchOn);
+  if (e.touches.length === 2) startBlink();
+}, { passive: true });
+
+// ─── Start ────────────────────────────────
+initTorch();
+connectWS();
+</script>
+</body>
+</html>
